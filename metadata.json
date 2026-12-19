@@ -1,0 +1,6 @@
+{
+  "name": "Sardhan AI Factory",
+  "description": "Browser-based open-source workbench for diagnosing, preparing datasets, verifying free compute, configuring LoRA fine-tuning, and exporting Qwen2.5-Coder-0.5B-Instruct coding assistant artifacts without Colab or paid APIs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
