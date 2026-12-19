@@ -1,6 +1,7 @@
-import { Lock, Check } from 'lucide-react';
+import { Lock, Check, ShieldAlert } from 'lucide-react';
 import { BASE_MODELS } from '../data/defaults';
-import { FactoryState } from '../types/factory';
+import { isProtectedArtifactConflict } from '../lib/diagnosticSchema';
+import { FactoryState, PROTECTED_ADAPTER_ID } from '../types/factory';
 
 interface ModelsViewProps {
   state: FactoryState;
@@ -15,12 +16,14 @@ export function ModelsView({
   onUpdateProtectedAdapter,
   onUpdateCandidateName,
 }: ModelsViewProps) {
+  const protectedTerms = [
+    PROTECTED_ADAPTER_ID,
+    state.protectedAdapter.name,
+    state.protectedAdapter.pathOrRepo,
+  ];
   const nameConflict =
-    state.loraConfig.candidateAdapterName.trim().toLowerCase() ===
-      state.protectedAdapter.name.trim().toLowerCase() ||
-    state.loraConfig.outputDir
-      .toLowerCase()
-      .includes(state.protectedAdapter.name.trim().toLowerCase());
+    isProtectedArtifactConflict(state.loraConfig.candidateAdapterName, protectedTerms) ||
+    isProtectedArtifactConflict(state.loraConfig.outputDir, protectedTerms);
 
   return (
     <div className="space-y-8">
@@ -33,7 +36,8 @@ export function ModelsView({
         </h1>
         <p className="text-sm leading-relaxed text-ink-secondary">
           Select an open-source coding base model after checking license and memory fit, and keep
-          your existing Sardhan LoRA adapter isolated from all future training outputs.
+          your existing <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">{PROTECTED_ADAPTER_ID}</code>{' '}
+          adapter permanently isolated and read-only.
         </p>
       </header>
 
@@ -101,7 +105,7 @@ export function ModelsView({
             <div className="space-y-1">
               <div className="flex items-center gap-1.5 text-xs font-medium text-ok">
                 <Lock className="w-3.5 h-3.5" />
-                Protected read-only artifact
+                Permanently locked read-only artifact
               </div>
               <h2 className="text-lg font-semibold text-ink">Existing Sardhan LoRA adapter</h2>
             </div>
@@ -110,20 +114,20 @@ export function ModelsView({
           <div className="space-y-3">
             <div>
               <label htmlFor="prot-name" className="block text-xs font-medium text-ink mb-1">
-                Artifact identifier
+                Artifact identifier (locked)
               </label>
               <input
                 id="prot-name"
                 type="text"
-                value={state.protectedAdapter.name}
-                onChange={(e) => onUpdateProtectedAdapter({ name: e.target.value })}
-                className="w-full min-h-[44px] rounded-lg border border-border-hairline bg-canvas/50 px-3 text-sm font-mono text-ink"
+                readOnly
+                value={PROTECTED_ADAPTER_ID}
+                className="w-full min-h-[44px] rounded-lg border border-border-hairline bg-surface-subtle px-3 text-sm font-mono text-ink cursor-not-allowed"
               />
             </div>
 
             <div>
               <label htmlFor="prot-path" className="block text-xs font-medium text-ink mb-1">
-                Existing local path or Hugging Face repo ID
+                Protected local path or Hugging Face repo ID
               </label>
               <input
                 id="prot-path"
@@ -148,9 +152,9 @@ export function ModelsView({
             </div>
 
             <p className="text-xs text-ink-muted">
-              Generated <code className="font-mono">train_lora.py</code> and{' '}
-              <code className="font-mono">export_and_publish.py</code> scripts automatically abort if
-              any target path matches this artifact.
+              <code className="font-mono">scripts/train_lora.py</code>, checkpoint recovery, and{' '}
+              <code className="font-mono">scripts/export_and_publish.py</code> permanently reject
+              any path, symlink target, or repo ID overlapping <code className="font-mono">{PROTECTED_ADAPTER_ID}</code>.
             </p>
           </div>
         </div>
@@ -197,13 +201,17 @@ export function ModelsView({
             </div>
 
             {nameConflict ? (
-              <div className="rounded-lg bg-danger-soft border border-red-200 p-3 text-xs text-danger">
-                Safety conflict: the candidate adapter name overlaps the protected existing adapter.
-                Choose a distinct name such as <code className="font-mono">sardhan-lora-v1</code>.
+              <div className="rounded-lg bg-danger-soft border border-red-200 p-3 text-xs text-danger flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  Safety conflict: the candidate adapter name or output directory overlaps protected
+                  artifact <code className="font-mono">{PROTECTED_ADAPTER_ID}</code>. Choose a
+                  distinct name such as <code className="font-mono">sardhan-lora-v1</code>.
+                </div>
               </div>
             ) : (
               <div className="rounded-lg bg-ok-soft border border-emerald-200 p-3 text-xs text-ok">
-                Artifact paths are cleanly separated. Existing adapter remains untouched.
+                Artifact paths are cleanly separated. Existing {PROTECTED_ADAPTER_ID} remains untouched.
               </div>
             )}
           </div>

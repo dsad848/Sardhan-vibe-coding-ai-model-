@@ -1,0 +1,14 @@
+# Sardhan AI Factory — Pinned compatible open-source ML dependencies
+# Tested target: Python 3.10 / 3.11 / 3.12 on Linux free CUDA GPU environments (no Colab).
+torch>=2.4.0,<2.7.0
+transformers>=4.46.0,<4.51.0
+peft>=0.13.2,<0.16.0
+trl>=0.12.0,<0.17.0
+datasets>=3.0.0,<3.4.0
+accelerate>=1.1.0,<1.5.0
+huggingface-hub>=0.26.0,<0.30.0
+bitsandbytes>=0.44.1,<0.46.0; platform_system == "Linux"
+gradio>=5.4.0,<5.20.0
+PyYAML>=6.0.2,<7.0.0
+jsonschema>=4.23.0,<5.0.0
+pytest>=8.3.0,<9.0.0

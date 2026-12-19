@@ -2,11 +2,13 @@ import { useMemo, useRef, useState } from 'react';
 import { Upload, Lock, ShieldAlert, Trash2 } from 'lucide-react';
 import { getBaseModel } from '../data/defaults';
 import { estimateLoraVramGb } from '../lib/diagnosticEngine';
+import { evaluateStrictDiagnosticGate } from '../lib/diagnosticSchema';
 import { parseTrainingLogFile } from '../lib/importers';
 import { FactoryState, ImportedTrainingRun, LoraConfig } from '../types/factory';
 
 interface TrainViewProps {
   state: FactoryState;
+  datasetFingerprint?: string;
   onUpdateLoraConfig: (patch: Partial<LoraConfig>) => void;
   onImportTrainingRun: (run: ImportedTrainingRun | null) => void;
   onNavigateDiagnose: () => void;
@@ -136,6 +138,7 @@ function LossChart({ run }: { run: ImportedTrainingRun }) {
 
 export function TrainView({
   state,
+  datasetFingerprint,
   onUpdateLoraConfig,
   onImportTrainingRun,
   onNavigateDiagnose,
@@ -145,7 +148,15 @@ export function TrainView({
 
   const model = getBaseModel(state.baseModelId);
   const c = state.loraConfig;
-  const diagDone = state.diagnosticChecks.every((chk) => chk.status !== 'pending');
+  const gate = useMemo(
+    () =>
+      evaluateStrictDiagnosticGate(
+        state,
+        datasetFingerprint,
+        c.datasetVersion
+      ),
+    [state, datasetFingerprint, c.datasetVersion]
+  );
 
   const vram = useMemo(
     () =>
@@ -200,20 +211,27 @@ export function TrainView({
         </p>
       </header>
 
-      {/* Diagnostic Gate Notice */}
-      {!diagDone && (
-        <div className="rounded-xl bg-danger-soft border border-red-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Strict Diagnostic Gate Notice */}
+      {!gate.unlocked && (
+        <div className="rounded-xl bg-danger-soft border border-red-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 text-danger shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="text-sm font-semibold text-ink">
-                Training execution blocked until 0% benchmark diagnostic is reviewed
+                Retraining strictly locked ({gate.reasons.length} gate requirement
+                {gate.reasons.length === 1 ? '' : 's'} failed or incomplete)
               </div>
               <p className="text-xs text-ink-secondary">
-                You can prepare your LoRA configuration now, but generated{' '}
-                <code className="font-mono">train_lora.py</code> enforces{' '}
-                <code className="font-mono">reports/diagnostic_report.json</code> before starting.
+                You may edit and export your LoRA config, but both this UI and{' '}
+                <code className="font-mono">scripts/train_lora.py</code> refuse to train until every
+                check passes with evidence and a matching verified{' '}
+                <code className="font-mono">reports/diagnostic_report.json</code> is present.
               </p>
+              <ul className="list-disc list-inside text-xs text-danger space-y-0.5">
+                {gate.reasons.slice(0, 4).map((reason, idx) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
             </div>
           </div>
           <button
@@ -427,6 +445,20 @@ export function TrainView({
                   onUpdateLoraConfig({ saveTotalLimit: Math.max(1, Number(e.target.value) || 3) })
                 }
                 className="w-full min-h-[44px] rounded-lg border border-border-hairline px-3 text-sm tabular-nums"
+              />
+            </div>
+
+            <div className="col-span-2 sm:col-span-3">
+              <label htmlFor="lora-dsv" className="block text-xs font-medium text-ink mb-1">
+                Dataset version identifier (must match diagnostic_report.json)
+              </label>
+              <input
+                id="lora-dsv"
+                type="text"
+                value={c.datasetVersion}
+                onChange={(e) => onUpdateLoraConfig({ datasetVersion: e.target.value.trim() || 'dataset-v1.0.0' })}
+                className="w-full min-h-[44px] rounded-lg border border-border-hairline px-3 text-sm font-mono text-ink"
+                placeholder="dataset-v1.0.0"
               />
             </div>
           </div>

@@ -1,16 +1,40 @@
-import { useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Clock, Download, Copy, Check } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  Download,
+  Upload,
+  Copy,
+  Check,
+  XCircle,
+  Lock,
+  Trash2,
+} from 'lucide-react';
 import {
   buildQwenChatMLPrompt,
   extractGeneratedPython,
   inspectPythonStructure,
 } from '../lib/diagnosticEngine';
-import { triggerTextDownload } from '../lib/importers';
-import { CheckStatus, DiagnosticCheckItem, FactoryState } from '../types/factory';
+import {
+  buildUnifiedDiagnosticReport,
+  evaluateStrictDiagnosticGate,
+} from '../lib/diagnosticSchema';
+import { parseDiagnosticReportFile, triggerTextDownload } from '../lib/importers';
+import {
+  BENCHMARK_VERSION,
+  CheckStatus,
+  DIAGNOSTIC_SCHEMA_VERSION,
+  DiagnosticCheckItem,
+  FactoryState,
+  UnifiedDiagnosticReport,
+} from '../types/factory';
 
 interface DiagnosticViewProps {
   state: FactoryState;
+  datasetFingerprint?: string;
   onUpdateCheck: (id: DiagnosticCheckItem['id'], patch: Partial<DiagnosticCheckItem>) => void;
+  onImportDiagnosticReport: (report: UnifiedDiagnosticReport | null) => void;
   onUpdateSamplePrompt: (val: string) => void;
   onUpdateSampleOutput: (val: string) => void;
   onOpenTrain: () => void;
@@ -18,12 +42,16 @@ interface DiagnosticViewProps {
 
 export function DiagnosticView({
   state,
+  datasetFingerprint,
   onUpdateCheck,
+  onImportDiagnosticReport,
   onUpdateSamplePrompt,
   onUpdateSampleOutput,
   onOpenTrain,
 }: DiagnosticViewProps) {
+  const fileRef = useRef<HTMLInputElement>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [importError, setImportError] = useState('');
 
   const extraction = useMemo(
     () => extractGeneratedPython(state.diagnosticSampleOutput),
@@ -45,35 +73,45 @@ export function DiagnosticView({
     [state.datasetOptions.systemPrompt, state.diagnosticSamplePrompt]
   );
 
-  const reviewedCount = state.diagnosticChecks.filter((c) => c.status !== 'pending').length;
-  const issueCount = state.diagnosticChecks.filter((c) => c.status === 'issue').length;
-  const allReviewed = reviewedCount === state.diagnosticChecks.length;
+  const gate = useMemo(
+    () =>
+      evaluateStrictDiagnosticGate(
+        state,
+        datasetFingerprint,
+        state.loraConfig.datasetVersion
+      ),
+    [state, datasetFingerprint]
+  );
 
   const handleDownloadReport = () => {
-    const payload = {
-      generated_at: new Date().toISOString(),
-      base_model: state.baseModelId,
-      protected_adapter: state.protectedAdapter.pathOrRepo,
-      all_checks_reviewed: allReviewed,
-      issue_count: issueCount,
-      checks: state.diagnosticChecks.map((c) => ({
-        id: c.id,
-        title: c.title,
-        status: c.status,
-        findings: c.findings,
-      })),
-      live_extractor_probe: {
-        extraction_method: extraction.extractionMethod,
-        warnings: extraction.warnings,
-        naive_syntax_issues: naiveSyntax.issues,
-        robust_syntax_issues: robustSyntax.issues,
-      },
-    };
+    const payload = buildUnifiedDiagnosticReport(
+      state,
+      datasetFingerprint,
+      state.loraConfig.datasetVersion
+    );
     triggerTextDownload(
-      'diagnostic_report_browser.json',
-      JSON.stringify(payload, null, 2),
+      'diagnostic_report.json',
+      JSON.stringify(payload, null, 2) + '\n',
       'application/json'
     );
+  };
+
+  const handleImportReport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError('');
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const report = parseDiagnosticReportFile(text, {
+        baseModelId: state.baseModelId,
+        protectedAdapterId: state.protectedAdapter.name,
+        benchmarkVersion: BENCHMARK_VERSION,
+      });
+      onImportDiagnosticReport(report);
+    } catch (err) {
+      setImportError((err as Error).message);
+    }
+    e.target.value = '';
   };
 
   const handleCopyPrompt = async () => {
@@ -85,44 +123,66 @@ export function DiagnosticView({
   const statusButtonClass = (current: CheckStatus, target: CheckStatus) => {
     const active = current === target;
     if (!active) {
-      return 'min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer';
+      return 'min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-md text-ink-secondary hover:text-ink hover:bg-surface-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer';
     }
     if (target === 'pass') {
-      return 'min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md bg-ok-soft text-ok border border-emerald-200 whitespace-nowrap shrink-0 cursor-pointer';
+      return 'min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-md bg-ok-soft text-ok border border-emerald-200 whitespace-nowrap shrink-0 cursor-pointer';
     }
     if (target === 'issue') {
-      return 'min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md bg-danger-soft text-danger border border-red-200 whitespace-nowrap shrink-0 cursor-pointer';
+      return 'min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-md bg-warn-soft text-warn border border-amber-200 whitespace-nowrap shrink-0 cursor-pointer';
     }
-    return 'min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-md bg-surface text-ink border border-border-hairline shadow-sm whitespace-nowrap shrink-0 cursor-pointer';
+    if (target === 'fail') {
+      return 'min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-md bg-danger-soft text-danger border border-red-200 whitespace-nowrap shrink-0 cursor-pointer';
+    }
+    return 'min-h-[40px] px-2.5 py-1.5 text-xs font-medium rounded-md bg-surface text-ink border border-border-hairline shadow-sm whitespace-nowrap shrink-0 cursor-pointer';
   };
+
+  const unresolvedCount = gate.issueCount + gate.failCount + gate.pendingCount;
 
   return (
     <div className="space-y-8">
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between border-b border-border-hairline pb-6">
         <div className="space-y-2 max-w-2xl">
           <p className="text-xs font-medium text-ink-muted">
-            Stage 01 · Required before any new LoRA training run
+            Stage 01 · Strict schema v{DIAGNOSTIC_SCHEMA_VERSION} · Benchmark {BENCHMARK_VERSION}
           </p>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink">
             Benchmark Diagnostic Tool
           </h1>
           <p className="text-sm leading-relaxed text-ink-secondary">
-            Investigate why both the base model and existing adapter previously scored 0%. Test raw
-            model output extraction and ChatML prompt construction live, then record findings across
-            all 6 diagnostic checks.
+            Investigate why both the base model and existing adapter previously scored 0%. Retraining
+            remains strictly locked until all 6 checks have status <span className="font-medium text-ink">Passed</span>{' '}
+            with written evidence and a verified Python{' '}
+            <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">diagnostic_report.json</code>{' '}
+            passes the canonical benchmark harness 100%.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json"
+            onChange={handleImportReport}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface border border-border-hairline text-sm font-medium text-ink hover:bg-surface-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            Import Report JSON
+          </button>
           <button
             type="button"
             onClick={handleDownloadReport}
             className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface border border-border-hairline text-sm font-medium text-ink hover:bg-surface-subtle transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            Export Report JSON
+            Export v{DIAGNOSTIC_SCHEMA_VERSION} JSON
           </button>
-          {allReviewed && (
+          {gate.unlocked && (
             <button
               type="button"
               onClick={onOpenTrain}
@@ -134,27 +194,116 @@ export function DiagnosticView({
         </div>
       </header>
 
-      {/* Progress Summary */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {importError && (
+        <div className="rounded-xl bg-danger-soft border border-red-200 p-4 text-xs text-danger whitespace-pre-line">
+          {importError}
+        </div>
+      )}
+
+      {/* Strict Gate Summary */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface border border-border-hairline rounded-xl p-4">
-          <div className="text-xs text-ink-muted">Checks reviewed</div>
+          <div className="text-xs text-ink-muted">Checks passed</div>
           <div className="mt-1 text-2xl font-semibold text-ink tabular-nums">
-            {reviewedCount} / {state.diagnosticChecks.length}
+            {gate.passedCount} / {state.diagnosticChecks.length}
+          </div>
+          <div className="mt-1 text-[11px] text-ink-muted">
+            Marking reviewed does not unlock
           </div>
         </div>
         <div className="bg-surface border border-border-hairline rounded-xl p-4">
-          <div className="text-xs text-ink-muted">Issues flagged</div>
-          <div className={`mt-1 text-2xl font-semibold tabular-nums ${issueCount > 0 ? 'text-danger' : 'text-ink'}`}>
-            {issueCount}
+          <div className="text-xs text-ink-muted">Unresolved / pending</div>
+          <div className={`mt-1 text-2xl font-semibold tabular-nums ${unresolvedCount > 0 ? 'text-danger' : 'text-ok'}`}>
+            {unresolvedCount}
+          </div>
+          <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
+            {gate.issueCount} issue · {gate.failCount} fail · {gate.pendingCount} pending
           </div>
         </div>
         <div className="bg-surface border border-border-hairline rounded-xl p-4">
-          <div className="text-xs text-ink-muted">Retraining gate</div>
-          <div className={`mt-1 text-base font-semibold ${allReviewed ? 'text-ok' : 'text-warn'}`}>
-            {allReviewed ? 'Unlocked (findings recorded)' : 'Locked until all 6 reviewed'}
+          <div className="text-xs text-ink-muted">Canonical harness report</div>
+          <div className={`mt-1 text-base font-semibold ${gate.canonicalPassed ? 'text-ok' : 'text-danger'}`}>
+            {state.importedDiagnosticReport
+              ? `${state.importedDiagnosticReport.canonical_harness.passed}/${state.importedDiagnosticReport.canonical_harness.total} (${state.importedDiagnosticReport.overall_status})`
+              : 'Not imported'}
+          </div>
+          <div className="mt-1 text-[11px] text-ink-muted truncate">
+            {state.importedDiagnosticReport
+              ? `Sandbox: ${state.importedDiagnosticReport.canonical_harness.sandbox_mode}`
+              : 'Run scripts/diagnose_benchmark.py'}
+          </div>
+        </div>
+        <div className="bg-surface border border-border-hairline rounded-xl p-4">
+          <div className="text-xs text-ink-muted">Strict retraining gate</div>
+          <div className={`mt-1 text-base font-semibold flex items-center gap-1.5 ${gate.unlocked ? 'text-ok' : 'text-danger'}`}>
+            {!gate.unlocked && <Lock className="w-4 h-4 shrink-0" />}
+            {gate.unlocked ? 'Unlocked (Verified PASS)' : 'LOCKED'}
+          </div>
+          <div className="mt-1 text-[11px] text-ink-muted">
+            Enforced in UI & Python backend
           </div>
         </div>
       </section>
+
+      {/* Active Gate Blocking Reasons */}
+      {!gate.unlocked && (
+        <section className="bg-danger-soft border border-red-200 rounded-xl p-4 sm:p-5 space-y-2">
+          <div className="text-sm font-semibold text-ink">
+            Why retraining is currently locked ({gate.reasons.length} requirement
+            {gate.reasons.length === 1 ? '' : 's'} remaining)
+          </div>
+          <ul className="list-disc list-inside text-xs text-ink-secondary space-y-1">
+            {gate.reasons.map((reason, idx) => (
+              <li key={idx}>{reason}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Imported Verified Report Details */}
+      {state.importedDiagnosticReport && (
+        <section className="bg-surface border border-border-hairline rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 text-xs">
+          <div className="space-y-1.5 min-w-0">
+            <div className="text-sm font-semibold text-ink">
+              Imported Python diagnostic report (schema v{state.importedDiagnosticReport.schema_version})
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-ink-secondary">
+              <div>
+                Base model: <code className="font-mono text-ink">{state.importedDiagnosticReport.base_model_id}</code>
+              </div>
+              <div>
+                Protected adapter: <code className="font-mono text-ink">{state.importedDiagnosticReport.protected_adapter_id}</code>
+              </div>
+              <div>
+                Dataset version: <code className="font-mono text-ink">{state.importedDiagnosticReport.dataset_version}</code>
+              </div>
+              <div>
+                Benchmark version: <code className="font-mono text-ink">{state.importedDiagnosticReport.benchmark_version}</code>
+              </div>
+            </div>
+            <div className="text-ink-muted break-all">
+              Report dataset SHA-256:{' '}
+              <code className="font-mono text-ink">
+                {state.importedDiagnosticReport.dataset_fingerprint}
+              </code>
+            </div>
+            {datasetFingerprint && (
+              <div className="text-ink-muted break-all">
+                Loaded browser dataset SHA-256:{' '}
+                <code className="font-mono text-ink">{datasetFingerprint}</code>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onImportDiagnosticReport(null)}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-hairline text-xs text-ink-muted hover:text-danger hover:bg-danger-soft shrink-0 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Remove report
+          </button>
+        </section>
+      )}
 
       {/* Live Code Extractor & Syntax Inspector */}
       <section className="bg-surface border border-border-hairline rounded-xl p-5 sm:p-6 space-y-5">
@@ -166,7 +315,11 @@ export function DiagnosticView({
             Paste a raw output from your previous 0% benchmark run below to compare naive execution
             against fenced-block extraction and structural Python checks. For full{' '}
             <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">ast.parse()</code>{' '}
-            and subprocess assertions, run <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">scripts/diagnose_benchmark.py</code>.
+            and sandboxed assertions, run{' '}
+            <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">
+              python3 scripts/diagnose_benchmark.py
+            </code>
+            .
           </p>
         </div>
 
@@ -287,11 +440,8 @@ export function DiagnosticView({
         <div className="space-y-1">
           <h2 className="text-xl font-semibold text-ink">Six-point root-cause checklist</h2>
           <p className="text-sm text-ink-secondary">
-            Mark each item after checking your previous scripts or running{' '}
-            <code className="font-mono text-xs bg-surface-subtle px-1 py-0.5 rounded">
-              python scripts/diagnose_benchmark.py
-            </code>
-            .
+            Every check must be verified as <span className="font-medium text-ok">Passed</span> with
+            written evidence — marking items as Issue found or Failed keeps retraining strictly locked.
           </p>
         </div>
 
@@ -305,17 +455,22 @@ export function DiagnosticView({
                     <span aria-hidden="true">·</span>
                     {check.status === 'pass' && (
                       <span className="inline-flex items-center gap-1 text-ok font-medium">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Verified OK
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Passed
                       </span>
                     )}
                     {check.status === 'issue' && (
+                      <span className="inline-flex items-center gap-1 text-warn font-medium">
+                        <AlertTriangle className="w-3.5 h-3.5" /> Issue found (blocks training)
+                      </span>
+                    )}
+                    {check.status === 'fail' && (
                       <span className="inline-flex items-center gap-1 text-danger font-medium">
-                        <AlertTriangle className="w-3.5 h-3.5" /> Root-cause issue found
+                        <XCircle className="w-3.5 h-3.5" /> Failed (blocks training)
                       </span>
                     )}
                     {check.status === 'pending' && (
                       <span className="inline-flex items-center gap-1 text-ink-muted">
-                        <Clock className="w-3.5 h-3.5" /> Pending review
+                        <Clock className="w-3.5 h-3.5" /> Pending verification
                       </span>
                     )}
                   </div>
@@ -330,7 +485,7 @@ export function DiagnosticView({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-canvas rounded-lg border border-border-hairline self-start shrink-0">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-canvas rounded-lg border border-border-hairline self-start shrink-0">
                   <button
                     type="button"
                     onClick={() => onUpdateCheck(check.id, { status: 'pending' })}
@@ -343,7 +498,14 @@ export function DiagnosticView({
                     onClick={() => onUpdateCheck(check.id, { status: 'issue' })}
                     className={statusButtonClass(check.status, 'issue')}
                   >
-                    Issue found
+                    Issue
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateCheck(check.id, { status: 'fail' })}
+                    className={statusButtonClass(check.status, 'fail')}
+                  >
+                    Fail
                   </button>
                   <button
                     type="button"
@@ -359,7 +521,7 @@ export function DiagnosticView({
                 rows={2}
                 value={check.findings}
                 onChange={(e) => onUpdateCheck(check.id, { findings: e.target.value })}
-                placeholder="Record exact findings from your previous benchmark logs or scripts..."
+                placeholder="Required evidence when marked Passed: paste test output, row counts, or exact findings..."
                 className="w-full rounded-lg border border-border-hairline bg-canvas/50 px-3 py-2 text-sm text-ink placeholder:text-ink-muted"
               />
             </div>

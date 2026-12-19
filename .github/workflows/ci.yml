@@ -1,0 +1,46 @@
+name: Sardhan AI Factory CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-and-generator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: TypeScript type check
+        run: npm run lint
+      - name: Frontend production build
+        run: npm run build
+      - name: Install lightweight Python test deps (no GPU / no paid APIs)
+        run: pip install -r requirements-dev.txt
+      - name: Run Python syntax compilation
+        run: python3 -m py_compile app.py scripts/*.py tests/*.py
+      - name: Validate diagnostic report JSON schema
+        run: python3 -c "import json; from jsonschema import Draft202012Validator; s=json.load(open('schemas/diagnostic_report.schema.json')); Draft202012Validator.check_schema(s); print('Schema valid')"
+      - name: Validate eval/tasks.jsonl format
+        run: python3 -c "import json; rows=[json.loads(l) for l in open('eval/tasks.jsonl') if l.strip()]; assert len(rows)>=6; print(f'Validated {len(rows)} tasks')"
+      - name: Run Python pipeline, JSONL, and protected adapter tests
+        run: python3 tests/test_pipeline.py
+      - name: Run strict diagnostic gate and schema tests
+        run: python3 tests/test_diagnostic_gate.py
+      - name: Run sandbox security tests
+        run: python3 tests/test_security.py
+      - name: Verify canonical benchmark harness
+        run: python3 scripts/diagnose_benchmark.py --check-harness-only
+      - name: Run frontend & generated-ZIP regression tests (includes Python validation)
+        run: npm test

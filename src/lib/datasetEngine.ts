@@ -134,6 +134,28 @@ export function rowToChatMLObject(row: DatasetRow, fallbackSystem: string) {
   };
 }
 
+export function serializeRowsToJsonl(rows: DatasetRow[], fallbackSystem: string): string {
+  if (rows.length === 0) return '';
+  return rows.map((r) => JSON.stringify(rowToChatMLObject(r, fallbackSystem))).join('\n') + '\n';
+}
+
+export function getPreparedTrainJsonl(result: PreparedDatasetResult, fallbackSystem: string): string {
+  return serializeRowsToJsonl(result.trainRows, fallbackSystem);
+}
+
+export function getPreparedValJsonl(result: PreparedDatasetResult, fallbackSystem: string): string {
+  return serializeRowsToJsonl(result.valRows, fallbackSystem);
+}
+
+export async function computeSha256Hex(text: string): Promise<string> {
+  if (!text) return '';
+  const data = new TextEncoder().encode(text);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export function processRawDataset(
   rawText: string,
   fileFormat: 'jsonl' | 'json' | 'csv' | 'auto',

@@ -1,0 +1,55 @@
+# Sardhan AI Factory — LoRA fine-tuning configuration
+# Verified against unified diagnostic report schema v1.0.0 before training.
+
+project:
+  name: "sardhan-ai-factory"
+  base_model: "Qwen/Qwen2.5-Coder-0.5B-Instruct"
+  protected_existing_adapter_id: "sardhan-lora-v0"
+  protected_existing_adapter: "artifacts/sardhan-lora-v0-protected"
+  candidate_adapter_name: "sardhan-lora-v1"
+  output_dir: "artifacts/sardhan-lora-v1"
+  dataset_dir: "data/processed"
+  dataset_version: "dataset-v1.0.0"
+  benchmark_version: "eval-tasks-v1.0.0"
+  seed: 42
+
+safety_gates:
+  require_diagnostic_report: true
+  diagnostic_schema_version: "1.0.0"
+  forbid_overwrite_paths:
+    - "artifacts/sardhan-lora-v0-protected"
+    - "sardhan-lora-v0"
+
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  bias: "none"
+  task_type: "CAUSAL_LM"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+
+quantization:
+  mode: "none_fp16" # none_fp16 | none_bf16 | 4bit_nf4
+
+training:
+  learning_rate: 0.0002
+  per_device_train_batch_size: 2
+  gradient_accumulation_steps: 8
+  num_train_epochs: 2
+  max_seq_length: 1024
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  gradient_checkpointing: true
+  logging_steps: 10
+  eval_steps: 50
+  save_steps: 50
+  save_total_limit: 3
+  resume_from_checkpoint: true

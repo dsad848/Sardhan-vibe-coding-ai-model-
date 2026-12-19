@@ -1,0 +1,4 @@
+# Lightweight dependencies for CI, Android Termux, and offline validation (no GPU/PyTorch required)
+PyYAML>=6.0.2,<7.0.0
+jsonschema>=4.23.0,<5.0.0
+pytest>=8.3.0,<9.0.0

@@ -1,10 +1,12 @@
 import { ArrowRight, Check, Lock, ShieldAlert, Download } from 'lucide-react';
 import { getBaseModel } from '../data/defaults';
+import { evaluateStrictDiagnosticGate } from '../lib/diagnosticSchema';
 import { FactoryState, PreparedDatasetResult, TabId } from '../types/factory';
 
 interface OverviewViewProps {
   state: FactoryState;
   preparedDataset: PreparedDatasetResult | null;
+  repoFileCount: number;
   onNavigate: (tab: TabId) => void;
   onExportZip: () => void;
   exporting: boolean;
@@ -13,19 +15,34 @@ interface OverviewViewProps {
 export function OverviewView({
   state,
   preparedDataset,
+  repoFileCount,
   onNavigate,
   onExportZip,
   exporting,
 }: OverviewViewProps) {
   const model = getBaseModel(state.baseModelId);
-  const diagReviewed = state.diagnosticChecks.filter((c) => c.status !== 'pending').length;
-  const diagTotal = state.diagnosticChecks.length;
-  const diagIssues = state.diagnosticChecks.filter((c) => c.status === 'issue').length;
-  const diagGateComplete = diagReviewed === diagTotal;
+  const gate = evaluateStrictDiagnosticGate(
+    state,
+    preparedDataset?.datasetFingerprint,
+    state.loraConfig.datasetVersion
+  );
 
-  const selectedCompute = Object.values(state.computeChecklists).find((c) => c.selectedForTraining);
+  const diagTotal = state.diagnosticChecks.length;
+  const verifiedCompute = state.verifiedComputeReport;
   const realDatasetCount =
     preparedDataset && !preparedDataset.isSampleFixture ? preparedDataset.cleanedRows.length : 0;
+
+  const computeStageLabel = verifiedCompute
+    ? verifiedCompute.training_compatible
+      ? `Verified GPU (${verifiedCompute.gpu_name ?? 'CUDA'})`
+      : 'Checked: no compatible CUDA GPU'
+    : 'Not verified on target host';
+
+  const computeTone: 'ok' | 'warn' | 'muted' | 'danger' = verifiedCompute
+    ? verifiedCompute.training_compatible
+      ? 'ok'
+      : 'warn'
+    : 'muted';
 
   const stages: Array<{
     number: string;
@@ -38,25 +55,23 @@ export function OverviewView({
   }> = [
     {
       number: '01',
-      title: 'Benchmark diagnostic (0% bug)',
+      title: 'Benchmark diagnostic (strict gate)',
       tab: 'diagnose',
-      statusLabel: diagGateComplete
-        ? diagIssues > 0
-          ? `${diagIssues} issue(s) documented`
-          : 'Complete'
-        : `${diagReviewed}/${diagTotal} reviewed`,
-      tone: diagGateComplete ? (diagIssues > 0 ? 'warn' : 'ok') : 'danger',
+      statusLabel: gate.unlocked
+        ? 'Verified PASS — unlocked'
+        : `LOCKED (${gate.passedCount}/${diagTotal} passed)`,
+      tone: gate.unlocked ? 'ok' : 'danger',
       detail:
-        'Audit dataset formatting, ChatML prompt construction, code extraction, syntax checks, unit-test harness, and adapter compatibility before retraining.',
-      actionLabel: diagGateComplete ? 'Review findings' : 'Run diagnostic',
+        'Audit dataset formatting, ChatML prompt construction, code extraction, syntax checks, canonical unit-test harness, and adapter compatibility. Marking issues does not unlock retraining.',
+      actionLabel: gate.unlocked ? 'View report' : 'Run diagnostic',
     },
     {
       number: '02',
       title: 'Model & protected artifact lock',
       tab: 'models',
-      statusLabel: state.protectedAdapter.locked ? 'Protected' : 'Check lock',
-      tone: state.protectedAdapter.locked ? 'ok' : 'warn',
-      detail: `Base model ${model.label} (${model.license}). Existing adapter ${state.protectedAdapter.name} stays separate and read-only.`,
+      statusLabel: state.protectedAdapter.locked ? 'Protected (read-only)' : 'Check lock',
+      tone: state.protectedAdapter.locked ? 'ok' : 'danger',
+      detail: `Base model ${model.label} (${model.license}). Existing adapter ${state.protectedAdapter.name} stays separate and permanently read-only.`,
       actionLabel: 'Inspect artifacts',
     },
     {
@@ -71,17 +86,17 @@ export function OverviewView({
             : 'No real dataset',
       tone: realDatasetCount > 0 ? 'ok' : 'muted',
       detail:
-        'Upload JSONL, JSON, or CSV coding examples. Clean, deduplicate, validate code fences, convert to ChatML, and build a seeded train/val split.',
+        'Upload JSONL, JSON, or CSV coding examples. Clean, deduplicate, validate code fences, convert to ChatML, compute SHA-256 fingerprint, and build a seeded train/val split.',
       actionLabel: 'Open dataset lab',
     },
     {
       number: '04',
       title: 'Free compute eligibility',
       tab: 'compute',
-      statusLabel: selectedCompute ? 'Selected (manual verify)' : 'Unverified',
-      tone: selectedCompute ? 'warn' : 'muted',
+      statusLabel: computeStageLabel,
+      tone: computeTone,
       detail:
-        'Verify legitimate free GPU/CPU quotas without Google Colab, paid APIs, or billing cards attached. ZeroGPU is scoped to inference only.',
+        'Separates browser device detection, provider info, verified free GPU reports (check_compute.py), and actual training execution. No Google Colab or paid APIs.',
       actionLabel: 'Check compute',
     },
     {
@@ -90,12 +105,12 @@ export function OverviewView({
       tab: 'train',
       statusLabel: state.importedTrainingRun
         ? `Imported (${state.importedTrainingRun.totalSteps} steps)`
-        : diagGateComplete
-          ? 'Ready to export'
-          : 'Gated by diagnostic',
-      tone: state.importedTrainingRun ? 'ok' : diagGateComplete ? 'warn' : 'danger',
+        : gate.unlocked
+          ? 'Ready to train on verified GPU'
+          : 'Locked by diagnostic gate',
+      tone: state.importedTrainingRun ? 'ok' : gate.unlocked ? 'warn' : 'danger',
       detail:
-        'Configure PEFT/LoRA + TRL SFTTrainer with automatic checkpoint recovery. Import real trainer_state.json logs to plot verified loss curves.',
+        'Configure PEFT/LoRA + TRL SFTTrainer with automatic checkpoint recovery and run_manifest.json. Import real trainer_state.json logs to plot verified loss curves.',
       actionLabel: 'Configure LoRA',
     },
     {
@@ -107,7 +122,7 @@ export function OverviewView({
         : 'Not run yet',
       tone: state.importedEvalReports.candidate_adapter ? 'ok' : 'muted',
       detail:
-        'Compare base model, existing adapter, and new candidate adapter from real JSON benchmark reports. Publishing to Hugging Face requires explicit approval.',
+        'Compare base model, existing adapter, and new candidate adapter with full error breakdowns and sandbox status. Publishing to Hugging Face requires explicit approval.',
       actionLabel: 'Open evaluation',
     },
   ];
@@ -131,19 +146,19 @@ export function OverviewView({
             Sardhan AI Factory
           </h1>
           <p className="text-[15px] leading-relaxed text-ink-secondary">
-            Diagnose why prior coding benchmarks scored 0%, prepare clean ChatML datasets, verify
-            free compute limits, and export a complete GitHub-ready PyTorch, PEFT, TRL, and Gradio
-            project from desktop or Android.
+            Diagnose why prior coding benchmarks scored 0%, prepare clean fingerprinted ChatML
+            datasets, verify free GPU eligibility, and export a hardened PyTorch, PEFT, TRL, and
+            Gradio repository from desktop or Android.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
           <button
             type="button"
-            onClick={() => onNavigate(diagGateComplete ? 'dataset' : 'diagnose')}
+            onClick={() => onNavigate(gate.unlocked ? 'dataset' : 'diagnose')}
             className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-accent text-white text-sm font-medium hover:bg-accent-hover transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {diagGateComplete ? 'Continue to Dataset Lab' : 'Start 0% Diagnostic'}
+            {gate.unlocked ? 'Continue to Dataset Lab' : 'Open 0% Diagnostic'}
             <ArrowRight className="w-4 h-4" />
           </button>
           <button
@@ -180,12 +195,12 @@ export function OverviewView({
         </div>
 
         <div className="bg-surface border border-border-hairline rounded-xl p-4 sm:p-5">
-          <div className="text-xs text-ink-muted">Diagnostic gate</div>
+          <div className="text-xs text-ink-muted">Strict diagnostic gate</div>
           <div className="mt-1.5 text-xl font-semibold text-ink tabular-nums">
-            {diagReviewed} / {diagTotal}
+            {gate.passedCount} / {diagTotal}
           </div>
-          <div className={`mt-1 text-xs ${diagGateComplete ? 'text-ok' : 'text-danger'}`}>
-            {diagGateComplete ? 'Reviewed — ready for next stage' : 'Retraining blocked until reviewed'}
+          <div className={`mt-1 text-xs ${gate.unlocked ? 'text-ok' : 'text-danger'}`}>
+            {gate.unlocked ? 'Verified PASS — unlocked' : 'Locked until all 6 pass'}
           </div>
         </div>
 
@@ -203,17 +218,19 @@ export function OverviewView({
       </section>
 
       {/* Diagnostic Gate Notice */}
-      {!diagGateComplete && (
+      {!gate.unlocked && (
         <section className="bg-warn-soft border border-amber-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 text-warn shrink-0 mt-0.5" />
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-ink">
-                Retraining gate active: diagnose the previous 0% benchmark score first
+                Retraining gate locked ({gate.reasons.length} requirement
+                {gate.reasons.length === 1 ? '' : 's'} remaining)
               </h2>
               <p className="text-sm text-ink-secondary">
-                Both the base model and existing adapter previously scored 0%. Complete all 6 checks
-                in the Diagnostic tool before exporting or running a new LoRA training job.
+                Both the base model and existing adapter previously scored 0%. All 6 checks must
+                genuinely pass with written evidence and a matching verified{' '}
+                <code className="font-mono text-xs">diagnostic_report.json</code> before training.
               </p>
             </div>
           </div>
@@ -265,7 +282,7 @@ export function OverviewView({
         </div>
       </section>
 
-      {/* Quick utility links (Android & Project Docs) */}
+      {/* Quick utility links */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <button
           type="button"
@@ -285,11 +302,13 @@ export function OverviewView({
           onClick={() => onNavigate('files')}
           className="text-left bg-surface border border-border-hairline rounded-xl p-5 hover:bg-canvas/60 transition-colors cursor-pointer"
         >
-          <div className="text-xs text-ink-muted">17 generated repository files</div>
+          <div className="text-xs text-ink-muted tabular-nums">
+            {repoFileCount} generated repository files
+          </div>
           <div className="mt-1 text-base font-semibold text-ink">Project source & Android docs</div>
           <p className="mt-1.5 text-sm text-ink-secondary">
-            Inspect every Python script, YAML config, Gradio app, pytest suite, GitHub Actions CI,
-            and Termux setup guide before downloading.
+            Inspect every Python script, JSON Schema, YAML config, Gradio app, security test, GitHub
+            Actions CI, and Termux setup guide before downloading.
           </p>
         </button>
       </section>

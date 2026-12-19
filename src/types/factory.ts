@@ -9,7 +9,23 @@ export type TabId =
   | 'chat'
   | 'files';
 
-export type CheckStatus = 'pending' | 'pass' | 'issue';
+export type CheckStatus = 'pending' | 'pass' | 'issue' | 'fail';
+
+export const DIAGNOSTIC_SCHEMA_VERSION = '1.0.0' as const;
+export const BENCHMARK_VERSION = 'eval-tasks-v1.0.0' as const;
+export const PROTECTED_ADAPTER_ID = 'sardhan-lora-v0' as const;
+export const DEFAULT_BASE_MODEL_ID = 'Qwen/Qwen2.5-Coder-0.5B-Instruct' as const;
+
+export const REQUIRED_DIAGNOSTIC_CHECK_IDS = [
+  'dataset_format',
+  'prompt_construction',
+  'code_extraction',
+  'syntax_runtime',
+  'unit_test_harness',
+  'model_adapter_loading',
+] as const;
+
+export type DiagnosticCheckId = (typeof REQUIRED_DIAGNOSTIC_CHECK_IDS)[number];
 
 export interface BaseModelOption {
   id: string;
@@ -33,19 +49,63 @@ export interface ProtectedArtifact {
 }
 
 export interface DiagnosticCheckItem {
-  id:
-    | 'dataset_format'
-    | 'prompt_construction'
-    | 'code_extraction'
-    | 'syntax_runtime'
-    | 'unit_test_harness'
-    | 'model_adapter_loading';
+  id: DiagnosticCheckId;
   title: string;
   summary: string;
   status: CheckStatus;
   findings: string;
   rootCauseHint: string;
   remediation: string;
+}
+
+export interface CanonicalHarnessTaskResult {
+  task_id: string;
+  passed: boolean;
+  error_type: string;
+  message: string;
+}
+
+export interface CanonicalHarnessSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  all_canonical_passed: boolean;
+  sandbox_mode: 'docker' | 'restricted_host_canonical_only' | 'unavailable';
+  results: CanonicalHarnessTaskResult[];
+}
+
+export interface DiagnosticReportCheck {
+  id: DiagnosticCheckId;
+  title: string;
+  status: CheckStatus;
+  evidence: string;
+  remediation: string;
+}
+
+export interface UnifiedDiagnosticReport {
+  schema_version: string;
+  base_model_id: string;
+  dataset_fingerprint: string;
+  dataset_version: string;
+  protected_adapter_id: string;
+  benchmark_version: string;
+  generated_at: string;
+  overall_status: 'PASS' | 'FAIL';
+  canonical_harness: CanonicalHarnessSummary;
+  checks: DiagnosticReportCheck[];
+}
+
+export interface DiagnosticGateEvaluation {
+  unlocked: boolean;
+  reasons: string[];
+  passedCount: number;
+  issueCount: number;
+  pendingCount: number;
+  failCount: number;
+  missingEvidenceCount: number;
+  canonicalPassed: boolean;
+  schemaValid: boolean;
+  identityMatches: boolean;
 }
 
 export interface DatasetRow {
@@ -88,6 +148,8 @@ export interface PreparedDatasetResult {
   estimatedValTokens: number;
   schemaBreakdown: Record<string, number>;
   isSampleFixture: boolean;
+  datasetFingerprint?: string;
+  datasetVersion?: string;
 }
 
 export interface ComputeProvider {
@@ -116,6 +178,21 @@ export interface ComputeChecklist {
   notes: string;
 }
 
+export interface VerifiedComputeReport {
+  schema_version: string;
+  checked_at: string;
+  provider_name: string;
+  cuda_available: boolean;
+  gpu_name: string | null;
+  vram_gb: number | null;
+  bf16_supported: boolean;
+  free_disk_gb: number | null;
+  python_version: string;
+  torch_version: string | null;
+  training_compatible: boolean;
+  notes: string;
+}
+
 export interface LoraConfig {
   rank: number;
   alpha: number;
@@ -139,6 +216,7 @@ export interface LoraConfig {
   candidateAdapterName: string;
   outputDir: string;
   datasetRepoOrPath: string;
+  datasetVersion: string;
   useGradientCheckpointing: boolean;
 }
 
@@ -164,8 +242,17 @@ export interface ImportedTrainingRun {
 export interface BenchmarkTaskResult {
   taskId: string;
   passed: boolean;
-  errorType?: 'none' | 'syntax_error' | 'runtime_error' | 'assertion_error' | 'timeout' | 'extraction_error' | 'empty_output';
+  errorType?:
+    | 'none'
+    | 'syntax_error'
+    | 'runtime_error'
+    | 'assertion_error'
+    | 'timeout'
+    | 'extraction_error'
+    | 'empty_output'
+    | 'sandbox_unavailable';
   message?: string;
+  generationTimeS?: number;
   extractedPreview?: string;
 }
 
@@ -177,9 +264,16 @@ export interface ImportedEvalReport {
   importedAt: string;
   modelName: string;
   adapterName?: string;
+  benchmarkVersion: string;
+  datasetVersion: string;
+  timeoutS?: number;
+  sandboxMode?: string;
+  harnessStatus?: 'HEALTHY' | 'BROKEN_HARNESS' | 'SANDBOX_UNAVAILABLE' | 'UNKNOWN';
   totalTasks: number;
   passedTasks: number;
+  failedTasks: number;
   passAt1: number;
+  avgGenerationTimeS?: number;
   errorCounts: Record<string, number>;
   tasks: BenchmarkTaskResult[];
 }
@@ -190,6 +284,7 @@ export interface PublishApproval {
   existingAdapterUntouched: boolean;
   licenseAttributionChecked: boolean;
   privateRepoDefault: boolean;
+  explicitOverwriteConfirmed: boolean;
   targetRepoId: string;
   exportFormat: 'adapter_only' | 'merged_fp16' | 'both';
 }
@@ -199,11 +294,13 @@ export interface FactoryState {
   protectedAdapter: ProtectedArtifact;
   candidateAdapterName: string;
   diagnosticChecks: DiagnosticCheckItem[];
+  importedDiagnosticReport: UnifiedDiagnosticReport | null;
   diagnosticSampleInput: string;
   diagnosticSampleOutput: string;
   diagnosticSamplePrompt: string;
   datasetOptions: DatasetPipelineOptions;
   computeChecklists: Record<string, ComputeChecklist>;
+  verifiedComputeReport: VerifiedComputeReport | null;
   loraConfig: LoraConfig;
   importedTrainingRun: ImportedTrainingRun | null;
   importedEvalReports: {

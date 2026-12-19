@@ -20,8 +20,12 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { createInitialFactoryState } from './data/defaults';
-import { processRawDataset } from './lib/datasetEngine';
-import { downloadRepoZip } from './lib/projectGenerator';
+import {
+  computeSha256Hex,
+  getPreparedTrainJsonl,
+  processRawDataset,
+} from './lib/datasetEngine';
+import { downloadRepoZip, generateRepoFiles } from './lib/projectGenerator';
 import {
   ComputeChecklist,
   DatasetPipelineOptions,
@@ -30,8 +34,11 @@ import {
   ImportedEvalReport,
   ImportedTrainingRun,
   LoraConfig,
+  PROTECTED_ADAPTER_ID,
   PublishApproval,
   TabId,
+  UnifiedDiagnosticReport,
+  VerifiedComputeReport,
 } from './types/factory';
 import { OverviewView } from './components/OverviewView';
 import { DiagnosticView } from './components/DiagnosticView';
@@ -74,11 +81,19 @@ function loadInitialState(): FactoryState {
     return {
       ...base,
       ...parsed,
-      protectedAdapter: { ...base.protectedAdapter, ...(parsed.protectedAdapter ?? {}) },
+      protectedAdapter: {
+        ...base.protectedAdapter,
+        ...(parsed.protectedAdapter ?? {}),
+        // Permanently lock the protected adapter identity and read-only flag
+        name: PROTECTED_ADAPTER_ID,
+        locked: true,
+      },
       datasetOptions: { ...base.datasetOptions, ...(parsed.datasetOptions ?? {}) },
       loraConfig: { ...base.loraConfig, ...(parsed.loraConfig ?? {}) },
       publishApproval: { ...base.publishApproval, ...(parsed.publishApproval ?? {}) },
       computeChecklists: { ...base.computeChecklists, ...(parsed.computeChecklists ?? {}) },
+      importedDiagnosticReport: parsed.importedDiagnosticReport ?? null,
+      verifiedComputeReport: parsed.verifiedComputeReport ?? null,
       importedEvalReports: {
         ...base.importedEvalReports,
         ...(parsed.importedEvalReports ?? {}),
@@ -98,22 +113,59 @@ export default function App() {
   const [rawDatasetText, setRawDatasetText] = useState('');
   const [datasetSourceName, setDatasetSourceName] = useState('');
   const [isSampleFixture, setIsSampleFixture] = useState(false);
+  const [datasetFingerprint, setDatasetFingerprint] = useState<string>('');
   const [exporting, setExporting] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, savedAt: new Date().toISOString() }));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ...state, savedAt: new Date().toISOString() })
+      );
     } catch {
       // Ignore storage quota errors on mobile private tabs
     }
   }, [state]);
 
-  const preparedDataset = useMemo(() => {
+  const basePreparedDataset = useMemo(() => {
     if (!rawDatasetText.trim()) return null;
     return processRawDataset(rawDatasetText, 'auto', state.datasetOptions, isSampleFixture);
   }, [rawDatasetText, state.datasetOptions, isSampleFixture]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!basePreparedDataset || basePreparedDataset.trainRows.length === 0) {
+      setDatasetFingerprint('');
+      return;
+    }
+    const trainJsonl = getPreparedTrainJsonl(basePreparedDataset, state.datasetOptions.systemPrompt);
+    computeSha256Hex(trainJsonl)
+      .then((hex) => {
+        if (!cancelled) setDatasetFingerprint(hex);
+      })
+      .catch(() => {
+        if (!cancelled) setDatasetFingerprint('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [basePreparedDataset, state.datasetOptions.systemPrompt]);
+
+  const preparedDataset = useMemo(() => {
+    if (!basePreparedDataset) return null;
+    return {
+      ...basePreparedDataset,
+      datasetFingerprint: datasetFingerprint || undefined,
+      datasetVersion: state.loraConfig.datasetVersion,
+    };
+  }, [basePreparedDataset, datasetFingerprint, state.loraConfig.datasetVersion]);
+
+  const repoFileCount = useMemo(
+    () => generateRepoFiles(state, preparedDataset).length,
+    [state, preparedDataset]
+  );
 
   const showNotice = (tone: 'ok' | 'error', text: string) => {
     setNotice({ tone, text });
@@ -150,6 +202,47 @@ export default function App() {
         item.id === id ? { ...item, ...patch } : item
       ),
     }));
+  };
+
+  const handleImportDiagnosticReport = (report: UnifiedDiagnosticReport | null) => {
+    setState((prev) => {
+      if (!report) {
+        return { ...prev, importedDiagnosticReport: null };
+      }
+      // Sync the 6 check statuses & evidence directly from the verified Python report
+      const syncedChecks = prev.diagnosticChecks.map((item) => {
+        const match = report.checks.find((c) => c.id === item.id);
+        if (!match) return item;
+        return {
+          ...item,
+          status: match.status,
+          findings: match.evidence,
+        };
+      });
+      return {
+        ...prev,
+        importedDiagnosticReport: report,
+        diagnosticChecks: syncedChecks,
+      };
+    });
+    if (report) {
+      showNotice(
+        report.overall_status === 'PASS' ? 'ok' : 'error',
+        `Imported diagnostic_report.json (v${report.schema_version}): overall_status=${report.overall_status}.`
+      );
+    }
+  };
+
+  const handleImportComputeReport = (report: VerifiedComputeReport | null) => {
+    setState((prev) => ({ ...prev, verifiedComputeReport: report }));
+    if (report) {
+      showNotice(
+        report.training_compatible ? 'ok' : 'error',
+        report.training_compatible
+          ? `Verified CUDA GPU report imported: ${report.gpu_name ?? 'CUDA'}.`
+          : 'Compute report imported: no compatible CUDA GPU detected on that host.'
+      );
+    }
   };
 
   const handleUpdateDatasetOptions = (patch: Partial<DatasetPipelineOptions>) => {
@@ -218,6 +311,7 @@ export default function App() {
     setRawDatasetText('');
     setDatasetSourceName('');
     setIsSampleFixture(false);
+    setDatasetFingerprint('');
     localStorage.removeItem(STORAGE_KEY);
     setMobileMenuOpen(false);
     setActiveTab('overview');
@@ -343,6 +437,7 @@ export default function App() {
             <OverviewView
               state={state}
               preparedDataset={preparedDataset}
+              repoFileCount={repoFileCount}
               onNavigate={handleNavigate}
               onExportZip={handleExportZip}
               exporting={exporting}
@@ -351,7 +446,9 @@ export default function App() {
           {activeTab === 'diagnose' && (
             <DiagnosticView
               state={state}
+              datasetFingerprint={datasetFingerprint || undefined}
               onUpdateCheck={handleUpdateCheck}
+              onImportDiagnosticReport={handleImportDiagnosticReport}
               onUpdateSamplePrompt={(val) =>
                 setState((prev) => ({ ...prev, diagnosticSamplePrompt: val }))
               }
@@ -370,7 +467,13 @@ export default function App() {
               onUpdateProtectedAdapter={(patch) =>
                 setState((prev) => ({
                   ...prev,
-                  protectedAdapter: { ...prev.protectedAdapter, ...patch },
+                  protectedAdapter: {
+                    ...prev.protectedAdapter,
+                    ...patch,
+                    // Never allow unlocking or renaming protected adapter
+                    name: PROTECTED_ADAPTER_ID,
+                    locked: true,
+                  },
                 }))
               }
               onUpdateCandidateName={handleUpdateCandidateName}
@@ -393,15 +496,21 @@ export default function App() {
                 setRawDatasetText('');
                 setDatasetSourceName('');
                 setIsSampleFixture(false);
+                setDatasetFingerprint('');
               }}
             />
           )}
           {activeTab === 'compute' && (
-            <ComputeView state={state} onUpdateChecklist={handleUpdateChecklist} />
+            <ComputeView
+              state={state}
+              onUpdateChecklist={handleUpdateChecklist}
+              onImportComputeReport={handleImportComputeReport}
+            />
           )}
           {activeTab === 'train' && (
             <TrainView
               state={state}
+              datasetFingerprint={datasetFingerprint || undefined}
               onUpdateLoraConfig={handleUpdateLoraConfig}
               onImportTrainingRun={handleImportTrainingRun}
               onNavigateDiagnose={() => handleNavigate('diagnose')}
@@ -433,7 +542,7 @@ export default function App() {
         </main>
       </div>
 
-      {/* Android / Mobile Bottom Navigation Bar (56px — combined with 52px top bar stays under 15% cap) */}
+      {/* Android / Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 backdrop-blur-md border-t border-border-hairline grid grid-cols-5 h-14 pb-safe"
